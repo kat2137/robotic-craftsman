@@ -105,7 +105,14 @@ class RLPath:
 
 
     def start(self):
-        
-        time.sleep(2)
+        for self.t in range(len(self.Q_REF) - 2):
+            t_start = time.time()
+            obs = self.get_obs()
+            action = self.policy(obs)
+            target = np.clip(self.Q_REF[self.t + 1] + action * self.ACTION_SCALE, self.LOWERS, self.UPPERS)
+            self.send(target[:6], target[6])          # 6 arm/hand + middle finger
+            self.finger_cmd = target[3:7]
+            self.last_action = action
+            time.sleep(max(0, CTRL_DT - (time.time() - t_start)))
 
     
