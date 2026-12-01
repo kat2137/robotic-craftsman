@@ -4,23 +4,23 @@ import numpy as np
 import os
 import pickle
 from arm import RobotArm, MjcArm, FingerBoard, STServo, GEAR_RATIO, COUNTS_PER_DEG
-from retargeting.needle_sim import needle_model
+from retargeting.needle_sim import needle_model, H
 CTRL_DT = 1/30
 
 class RLPath:
     def __init__(self, policy_path: str,  serial_port: str = "/dev/ttyACM0", timer = CTRL_DT):
 
 
-        self.ST = [(0, 3, -1), (1, 1, 1), (2, 2, 1)]#(column, servo id, direction)
+        self.ST = [(0, 3, -1), (1, 1, 1), (2, 2, -1)]#(column, servo id, direction)
         self.ORDER = [5, 1, 0, 2]                             
         self.RANGES = {5: (-0.05, 1.2), 1: (-0.05, 1.25), 0: (0.1, -1.27), 2: (0.0, 1.6)}
         
-        with open(policy_path) as f:
+        with open( policy_path, "rb") as f:
             exp = pickle.load(f)
 
         q_ref = exp["q_ref"]
-        self.Q_REF = q_ref[:, :6]        # elbow, roll, tilt, index, thumb pip, thumb mcp
-        self.Q_PASSIVE = q_ref[:, 6:]
+        self.Q_REF = q_ref[:, :7]        # elbow, roll, tilt, index, thumb pip, thumb mcp, mid_q
+        self.Q_PASSIVE = q_ref[:, 7:]
         
         self.obs_mean = exp["obs_mean"]
         self.obs_std = exp["obs_std"]
@@ -30,13 +30,13 @@ class RLPath:
         self.UPPERS = exp["uppers"]
         self.CTRL_DT = exp["ctrl_dt"]
         self.PIERCE = exp["pierce_depth"]
-        self.speed = CTRL_DT
+        self.speed, self.accel = 600, 50
 
 
         self.arm = RobotArm('linux').connect()
         self.t0, self.t = self.Q_REF[0, :], 0
-        self.last_action = np.zeros(6)
-        self.finger_cmd = np.zeros(6)
+        self.last_action = np.zeros(7)
+        self.finger_cmd = self.Q_REF[0, 3:7].copy()
         self.layers = exp["layers"]
         self.prev_qpos = self.Q_REF[0].copy()
         
@@ -48,10 +48,10 @@ class RLPath:
         self.sim = MjcArm()
         needle_model(self.sim)
         self.g = self.sim.mj.MjData(self.sim.model)
+        m, W = self.sim.model, exp["needle_weld"]
         R_rel = np.zeros(9)
         self.sim.mj.mju_quat2Mat(R_rel, W[6:10])
         R_rel = R_rel.reshape(3, 3)
-        m, W = self.sim.model, exp["needle_weld"]
         rel_pos = W[3:6] - R_rel @ W[0:3]                       
         site_pos = m.site_pos[m.site("needle_tip").id]
         self.tip_local = rel_pos + R_rel @ site_pos
@@ -64,7 +64,8 @@ class RLPath:
 
     def send(self, target, mid):
         for col, idm, dirc in self.ST:
-            counts = STServo.sim_to_real(idm, target[col], dirc)
+            angle = target[col] % (2 * np.pi) - np.pi if idm == 1 else target[col]
+            counts = STServo.sim_to_real(idm, angle, dirc)
             self.arm.st(idm).write(counts, self.speed, self.accel)
         for val, ch in zip([*target[3:6], mid], self.ORDER):
             straight, flexed = self.RANGES[ch]
@@ -77,16 +78,15 @@ class RLPath:
             x = x @ W + b
             if i < len(self.layers) - 1:
                 x = x / (1+np.exp(-x))
-        return np.tanh(x[:6])
+        return np.tanh(x[:7])
 
     def get_obs(self):
-        qpos = np.zeros(6)
-        qvel = np.zeros(6)
-        for col, idm, dirc in range (self.ST):
+        qpos = np.zeros(7)
+        for col, idm, dirc in self.ST:
             counts, speed, comm, err = self.arm.st(idm).packetHandler.ReadPosSpeed(idm)
             qpos[col] = np.radians((counts - STServo.ZERO_COUNTS[idm]) / (dirc * GEAR_RATIO[idm] * COUNTS_PER_DEG))
         qpos[1] += np.pi
-        qpos[3:6] = self.finger_cmd[:3]
+        qpos[3:7] = self.finger_cmd
         for i in range (len(qpos)):
             qvel = (qpos - self.prev_qpos) / CTRL_DT
             self.prev_qpos = qpos
@@ -100,7 +100,7 @@ class RLPath:
         for joint, val in zip(['elbow_pitch', 'forearm_roll', 'wrist_tilt', 'index_mcp_joint', 'thumb_pip_joint', 'thumb_mcp_joint'], qpos):
             self.sim.set_leader(joint, val, self.g)
         self.sim.kinematics(self.g)
-        tip = self.g.xpos[self.tb]
+        tip = self.g.xpos[self.tb] + self.g.xmat[self.tb].reshape(3, 3) @ self.tip_local
         return np.dot(tip - self.f_face, self.n)
 
 
@@ -115,4 +115,5 @@ class RLPath:
             self.last_action = action
             time.sleep(max(0, CTRL_DT - (time.time() - t_start)))
 
-    
+if __name__ == "__main__":
+    RLPath("refs/hania_policy.pkl").start()
