@@ -37,7 +37,7 @@ GEAR_RATIO = {1:1.0, 2:1.0, 3:2.0}   # STS3215: 4096 counts per turn
 
 ST_SERVOS = {
     "wrist rotate": {"id": 1, "pos": 1104, "straight": 2048, "flexed": 4095, "min": 400, "max": 2330},
-    "wrist tilt":   {"id": 2, "pos": 2043, "straight": 2048, "flexed": 4095, "min": 2200, "max": 3000},
+    "wrist tilt":   {"id": 2, "pos": 2043, "straight": 2048, "flexed": 4095, "min": 1245, "max": 2300},
     "elbow":        {"id": 3, "pos": 3052, "straight": 2048, "flexed": 4095, "min": 2550, "max": 3300}
 }
 
@@ -246,7 +246,7 @@ class STServo:
     max: Optional[int] = None
     ZERO_COUNTS = {
         1: 1104,
-        2: 3000,
+        2: 2043,
         3: 3052
         }
 
